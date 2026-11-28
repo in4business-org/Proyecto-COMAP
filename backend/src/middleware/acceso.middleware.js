@@ -89,8 +89,8 @@ async function proyectoPerteneceAEmpresa(proyectoId, empresaId) {
  * dispararía también sobre las rutas de los otros módulos. Declararlo ruta por
  * ruta es más verboso pero no se filtra.
  *
- * Las rutas de sólo lectura directamente no lo llevan (incluido el POST de
- * exportar a Excel, que no modifica nada).
+ * Las rutas de sólo lectura directamente no lo llevan (incluidos los POST de
+ * exportar a Excel y a zip con comprobantes, que no modifican nada).
  *
  * @param {string} modulo
  */

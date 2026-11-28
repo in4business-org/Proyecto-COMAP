@@ -320,77 +320,180 @@ router.put('/empresas/:empresaId/proyectos/:proyectoId/:periodo', requireEscritu
   }
 });
 
-// POST  export Excel
+// ── Exportar el cuadro ───────────────────────────────────
+
+/**
+ * Comprobantes del período listos para el cuadro. Si todavía no se procesaron,
+ * lee los archivos de S3 (y los guarda si el usuario tiene escritura).
+ */
+async function comprobantesParaCuadro(req) {
+  const { empresaId, proyectoId, periodo } = req.params;
+  const resultados = await leerResultadosDB(proyectoId, periodo);
+  if (resultados && resultados.length) return resultados;
+
+  const folderPath = `proyectos/${empresaId}/${proyectoId}/${periodo}`;
+  const fileList = await storageService.listFiles(folderPath);
+  const archivosData = await Promise.all(
+    (fileList || [])
+      .filter(f => isSupported(f.name))
+      .map(f =>
+        storageService.downloadFile(`${folderPath}/${f.name}`)
+          .then(buffer => ({ buffer, mimeType: getMimeType(f.name), filename: f.name }))
+      )
+  );
+  const empresa = await empresaService.getById(empresaId).catch(() => null);
+  const { comprobantes: parsedStats } = await facturaService.analizarMultipleArchivos(archivosData, { empresa });
+  if (puedeEscribir(req.acceso, 'facturas')) {
+    await guardarResultadosDB(proyectoId, periodo, parsedStats);
+    return leerResultadosDB(proyectoId, periodo);
+  }
+  // Sin permiso de escritura no persistimos, pero el Excel se genera
+  // igual: normalizamos las fechas como lo haria guardarResultadosDB
+  // para que el archivo salga identico.
+  return parsedStats.map(aFilaFactura);
+}
+
+/** Arma el cuadro en TMP_DIR y devuelve { ruta, base } (base = nombre sin extensión) */
+async function generarCuadro(req, resultados, { links } = {}) {
+  const { empresaId, proyectoId, periodo } = req.params;
+  const [meta = {}, empresaInfo] = await Promise.all([
+    proyectoService.getMetadata(empresaId, proyectoId),
+    empresaService.getById(empresaId).catch(() => null),
+  ]);
+  const fechaBalance = empresaInfo?.fecha_balance || null;
+
+  const timestamp = new Date().toISOString().replace(/[-:T]/g, '').substring(0, 15);
+  // `periodo` y `empresaId` van a un nombre de archivo local y path.join
+  // normaliza los '..', asi que se escaparian de TMP_DIR. Para los valores
+  // reales ('presentacion', 'control_1', el id de empresa) esto no cambia nada.
+  const safe = (v) => String(v).replace(/[^A-Za-z0-9_-]/g, '');
+  const base = `cuadro_inversiones_${safe(empresaId)}_${safe(periodo)}_${timestamp}`;
+  const ruta = path.join(TMP_DIR, `${base}.xlsx`);
+
+  let cotizacion_usd = meta.cotizacion_usd;
+  let cotizacion_ui = meta.cotizacion_ui;
+  let fecha_cotizacion = meta.fecha_cotizacion || null;
+  if (!cotizacion_usd || !cotizacion_ui) {
+    try {
+      const cot = await cotizacionService.getCotizacionMesAnterior();
+      if (!cotizacion_usd) cotizacion_usd = cot.valor_usd;
+      if (!cotizacion_ui) cotizacion_ui = cot.valor_ui;
+      if (!fecha_cotizacion) fecha_cotizacion = cot.fecha;
+    } catch { }
+  }
+
+  await excelService.generarExcelComap(resultados, ruta, {
+    cotizacion_usd,
+    cotizacion_ui,
+    fecha_cotizacion,
+    fecha_presentacion: meta.fecha_presentacion,
+    anio_presentacion: meta.anio_presentacion,
+    fecha_balance: fechaBalance,
+    links,
+  });
+  return { ruta, base };
+}
+
+/**
+ * Nombre del archivo dentro de la carpeta Comprobantes del zip. Sin tildes ni
+ * caracteres que rompan un hipervínculo (#, %, ?...), para que el link
+ * relativo del Excel abra igual en Windows y en Mac.
+ */
+function nombreEnZip(original, usados) {
+  const limpio = path.basename(original)
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^A-Za-z0-9 ._()-]/g, '_')
+    .trim() || 'comprobante';
+  const ext = path.extname(limpio);
+  const base = limpio.slice(0, limpio.length - ext.length);
+  let nombre = limpio;
+  for (let n = 2; usados.has(nombre.toLowerCase()); n++) nombre = `${base} (${n})${ext}`;
+  usados.add(nombre.toLowerCase());
+  return nombre;
+}
+
+/**
+ * Nombre del zip para el usuario: <proyecto>_<periodo>.zip. El proyecto no
+ * tiene nombre propio, así que se usa lo mismo que muestra la pantalla
+ * (etiquetaProyecto en el frontend): el expediente o, si no hay, una fecha.
+ */
+function nombreZip(meta, periodo) {
+  const proyecto = meta?.expediente || meta?.fecha_presentacion || meta?.fecha_creacion
+    || (meta?.anio_presentacion ? `Proyecto ${meta.anio_presentacion}` : 'Proyecto');
+  const limpio = (v) => String(v).trim().replace(/[\\/:*?"<>|]/g, '-');
+  return `${limpio(proyecto)}_${limpio(periodo)}.zip`;
+}
+
+// POST  export Excel (sólo el cuadro)
 router.post('/empresas/:empresaId/proyectos/:proyectoId/:periodo/excel', async (req, res) => {
   try {
-    const { empresaId, proyectoId, periodo } = req.params;
-
-    let resultados = await leerResultadosDB(proyectoId, periodo);
-    if (!resultados || !resultados.length) {
-      const folderPath = `proyectos/${empresaId}/${proyectoId}/${periodo}`;
-      const fileList = await storageService.listFiles(folderPath);
-      const archivosData = await Promise.all(
-        (fileList || [])
-          .filter(f => isSupported(f.name))
-          .map(f =>
-            storageService.downloadFile(`${folderPath}/${f.name}`)
-              .then(buffer => ({ buffer, mimeType: getMimeType(f.name), filename: f.name }))
-          )
-      );
-      const empresa = await empresaService.getById(empresaId).catch(() => null);
-      const { comprobantes: parsedStats } = await facturaService.analizarMultipleArchivos(archivosData, { empresa });
-      if (puedeEscribir(req.acceso, 'facturas')) {
-        await guardarResultadosDB(proyectoId, periodo, parsedStats);
-        resultados = await leerResultadosDB(proyectoId, periodo);
-      } else {
-        // Sin permiso de escritura no persistimos, pero el Excel se genera
-        // igual: normalizamos las fechas como lo haria guardarResultadosDB
-        // para que el archivo salga identico.
-        resultados = parsedStats.map(aFilaFactura);
-      }
-    }
+    const resultados = await comprobantesParaCuadro(req);
     if (!resultados.length) return res.status(404).json({ error: 'No hay facturas procesadas' });
 
-    const [meta = {}, empresaInfo] = await Promise.all([
-      proyectoService.getMetadata(empresaId, proyectoId),
-      empresaService.getById(empresaId).catch(() => null),
-    ]);
-    const fechaBalance = empresaInfo?.fecha_balance || null;
-
-    const timestamp = new Date().toISOString().replace(/[-:T]/g, '').substring(0, 15);
-    // `periodo` y `empresaId` van a un nombre de archivo local y path.join
-    // normaliza los '..', asi que se escaparian de TMP_DIR. Para los valores
-    // reales ('presentacion', 'control_1', el id de empresa) esto no cambia nada.
-    const safe = (v) => String(v).replace(/[^A-Za-z0-9_-]/g, '');
-    const nombre = `cuadro_inversiones_${safe(empresaId)}_${safe(periodo)}_${timestamp}.xlsx`;
-    const ruta = path.join(TMP_DIR, nombre);
-
-    let cotizacion_usd = meta.cotizacion_usd;
-    let cotizacion_ui = meta.cotizacion_ui;
-    let fecha_cotizacion = meta.fecha_cotizacion || null;
-    if (!cotizacion_usd || !cotizacion_ui) {
-      try {
-        const cot = await cotizacionService.getCotizacionMesAnterior();
-        if (!cotizacion_usd) cotizacion_usd = cot.valor_usd;
-        if (!cotizacion_ui) cotizacion_ui = cot.valor_ui;
-        if (!fecha_cotizacion) fecha_cotizacion = cot.fecha;
-      } catch { }
-    }
-
-    await excelService.generarExcelComap(resultados, ruta, {
-      cotizacion_usd,
-      cotizacion_ui,
-      fecha_cotizacion,
-      fecha_presentacion: meta.fecha_presentacion,
-      anio_presentacion: meta.anio_presentacion,
-      fecha_balance: fechaBalance,
-    });
-
+    const { ruta, base } = await generarCuadro(req, resultados);
     res.set({
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename=${nombre}`,
+      'Content-Disposition': `attachment; filename=${base}.xlsx`,
     });
     res.send(fs.readFileSync(ruta));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST  export zip: el cuadro + carpeta Comprobantes, con cada número de
+// factura hipervinculado (ruta relativa) a su archivo. El zip no entra en la
+// respuesta de Vercel (~4,5 MB), así que se sube a S3 y se devuelve
+// { url, nombre, faltantes } con una URL firmada para bajarlo directo.
+// Es POST pero no modifica nada, así que no lleva requireEscritura.
+router.post('/empresas/:empresaId/proyectos/:proyectoId/:periodo/zip', async (req, res) => {
+  try {
+    const { empresaId, proyectoId, periodo } = req.params;
+    const resultados = await comprobantesParaCuadro(req);
+    if (!resultados.length) return res.status(404).json({ error: 'No hay facturas procesadas' });
+
+    // Un PDF puede traer varios comprobantes: va una vez y todas sus filas lo apuntan
+    const archivos = [...new Set(resultados.map(r => r.archivo).filter(Boolean))];
+    const usados = new Set();
+    const bajados = await Promise.all(archivos.map(async (archivo) => {
+      try {
+        const buffer = await storageService.downloadFile(claveArchivo(empresaId, proyectoId, periodo, archivo));
+        return { archivo, buffer };
+      } catch (e) {
+        console.warn(`zip: no se pudo bajar "${archivo}": ${e.message}`);
+        return { archivo, buffer: null };
+      }
+    }));
+
+    const zip = new JSZip();
+    const links = {};
+    for (const b of bajados) {
+      if (!b.buffer) continue;
+      const nombre = nombreEnZip(b.archivo, usados);
+      zip.file(`Comprobantes/${nombre}`, b.buffer);
+      links[b.archivo] = `Comprobantes/${nombre.replace(/ /g, '%20')}`;
+    }
+    const faltantes = bajados.filter(b => !b.buffer).map(b => b.archivo);
+
+    const { ruta, base } = await generarCuadro(req, resultados, { links });
+    zip.file('Cuadro de inversiones.xlsx', fs.readFileSync(ruta));
+    zip.file('LEEME.txt', [
+      'Descomprimi este zip antes de abrir el cuadro.',
+      'Los numeros de factura del Excel abren el comprobante que esta en la carpeta "Comprobantes".',
+      'Si abris el Excel desde adentro del zip, o lo separas de la carpeta, los links no funcionan.',
+    ].join('\r\n'));
+    const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+
+    // En S3 se guarda con timestamp (no se pisan dos exports); el usuario lo baja como <proyecto>_<periodo>.zip
+    const key = `exports/${empresaId}/${proyectoId}/${base}.zip`;
+    const nombre = nombreZip(await proyectoService.getMetadata(empresaId, proyectoId), periodo);
+    await storageService.uploadFile(key, buffer, 'application/zip');
+    const url = await storageService.getSignedUrl(key, 600, {
+      disposition: disposicion('attachment', nombre),
+      contentType: 'application/zip',
+    });
+    res.json({ url, nombre, faltantes });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });

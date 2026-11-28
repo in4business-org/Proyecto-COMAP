@@ -77,7 +77,7 @@ class ExcelService {
     };
   }
 
-  writeFacturaRow(ws, rowNumber, factura) {
+  writeFacturaRow(ws, rowNumber, factura, links = null) {
     const descripcion = factura.descripcion || null;
     const numeroFactura = factura.numero_factura || null;
     const fecha = normalizarFecha(factura.fecha);
@@ -89,8 +89,16 @@ class ExcelService {
     // B = descripcion
     ws.getCell(rowNumber, 2).value = descripcion;
 
-    // C = numero_factura
-    ws.getCell(rowNumber, 3).value = numeroFactura;
+    // C = numero_factura. En el export con comprobantes, hipervínculo
+    // relativo al archivo dentro de la carpeta del zip.
+    const link = links && factura.archivo ? links[factura.archivo] : null;
+    const celdaNumero = ws.getCell(rowNumber, 3);
+    if (link) {
+      celdaNumero.value = { text: numeroFactura || factura.archivo, hyperlink: link, tooltip: 'Abrir el comprobante' };
+      celdaNumero.font = { ...(celdaNumero.font || {}), color: { argb: 'FF0563C1' }, underline: true };
+    } else {
+      celdaNumero.value = numeroFactura;
+    }
 
     // D = nada
     ws.getCell(rowNumber, 4).value = null;
@@ -167,7 +175,7 @@ class ExcelService {
 
       ws.spliceRows(rowNumber, 0, []);
       this.copyStyleToNewRow(ws, rowNumber);
-      this.writeFacturaRow(ws, rowNumber, factura);
+      this.writeFacturaRow(ws, rowNumber, factura, opciones.links);
     }
 
     this._actualizarFormulasTotal(ws, insertionCounts);

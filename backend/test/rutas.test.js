@@ -200,6 +200,8 @@ function chequear(desc, ok, detalle) {
   // ── Exportar Excel es POST pero cuenta como lectura ───
   r = await pedir('POST', '/api/empresas/e1/proyectos/p1/2024/excel', USER);
   chequear('POST .../excel no requiere escritura', r.status !== 403, `status ${r.status}`);
+  r = await pedir('POST', '/api/empresas/e1/proyectos/p1/2024/zip', USER);
+  chequear('POST .../zip (cuadro con comprobantes) no requiere escritura', r.status !== 403, `status ${r.status}`);
 
   // ── Alta de empresas: solo admin ──────────────────────
   r = await pedir('POST', '/api/empresas', USER);
