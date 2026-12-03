@@ -144,6 +144,7 @@ export const facturas = {
   getAllResults: (e, p) => wait(db.facturas[p] || {}),
   uploadAndProcess: (e, p, per) => wait({ comprobantes: db.facturas[p]?.[per] || [], errores: [] }, 800),
   exportExcel: () => Promise.reject(new Error('En el modo demo no se genera el Excel')),
+  exportZip: () => Promise.reject(new Error('En el modo demo no se genera el zip')),
   reprocesar: () => wait({ comprobantes: [], errores: [] }),
   updateResults: (e, p, per, results) => {
     ;(db.facturas[p] ||= {})[per] = results.map((r, i) => ({ ...r, id: r.id || `n${Date.now()}${i}` }))

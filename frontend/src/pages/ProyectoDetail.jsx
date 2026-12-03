@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, Link, useSearchParams, Navigate } from 'react-router-dom'
-import { AlertCircle, ArrowLeft, ClipboardCheck, Download, FileSpreadsheet, Search, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, ChevronDown, ClipboardCheck, Download, FileArchive, FileSpreadsheet, Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { LoadingState, Spinner } from '@/components/ui/loading'
+import { Menu, MenuItem } from '@/components/ui/menu'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { ZonaArchivo } from '@/components/ZonaArchivo'
 import { cn } from '@/lib/utils'
@@ -83,7 +84,8 @@ export default function ProyectoDetail() {
   const [aviso, setAviso] = useState(null) // { texto, anterior?, error? }
   const [ocupado, setOcupado] = useState(false)
   const [subiendo, setSubiendo] = useState(null) // { hechos, total } mientras se suben PDF
-  const [confirmarExport, setConfirmarExport] = useState(false)
+  // null, o el formato a exportar ('excel' | 'zip') mientras se confirma que falta la fecha de balance
+  const [confirmarExport, setConfirmarExport] = useState(null)
   const [exportando, setExportando] = useState(false)
   const [planPendiente, setPlanPendiente] = useState(false)
   const [planGuardando, setPlanGuardando] = useState(false)
@@ -286,12 +288,29 @@ export default function ProyectoDetail() {
     }
   }
 
-  const exportar = async () => {
-    setConfirmarExport(false)
+  const exportar = async (formato) => {
+    setConfirmarExport(null)
     setExportando(true)
-    await bajarBlob(() => factApi.exportExcel(empresaId, proyectoId, periodo), `comap_${periodo}.xlsx`)
+    if (formato === 'zip') {
+      try {
+        // El zip puede pesar mucho: el backend lo deja en S3 y lo bajamos de ahí
+        const { url, faltantes } = await factApi.exportZip(empresaId, proyectoId, periodo)
+        const a = document.createElement('a')
+        a.href = url
+        a.click()
+        const n = faltantes?.length || 0
+        setAviso(n
+          ? { texto: `Bajamos el zip, pero no encontramos ${n} archivo${plural(n)} guardado${plural(n)} (${faltantes.join(', ')}): esas facturas quedan sin link.`, error: true }
+          : { texto: 'Descomprimí el zip antes de abrir el cuadro: así cada número de factura abre su comprobante.' })
+      } catch (err) {
+        setAviso({ texto: err.message, error: true })
+      }
+    } else {
+      await bajarBlob(() => factApi.exportExcel(empresaId, proyectoId, periodo), `comap_${periodo}.xlsx`)
+    }
     setExportando(false)
   }
+  const pedirExport = (formato) => (empresa?.fecha_balance ? exportar(formato) : setConfirmarExport(formato))
 
   // ── Plan de ejecución ──────────────────────────────────────
   const moverEnPlan = (id, anio) => {
@@ -365,14 +384,21 @@ export default function ProyectoDetail() {
               </Button>
             </>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={exportando || !comprobantes?.length}
-            onClick={() => (empresa?.fecha_balance ? exportar() : setConfirmarExport(true))}
+          <Menu
+            trigger={({ props }) => (
+              <Button variant="outline" size="sm" disabled={exportando || !comprobantes?.length} {...props}>
+                {exportando ? <Spinner size={14} /> : <Download size={14} aria-hidden="true" />} Exportar cuadro
+                <ChevronDown size={14} aria-hidden="true" />
+              </Button>
+            )}
           >
-            {exportando ? <Spinner size={14} /> : <Download size={14} aria-hidden="true" />} Exportar cuadro
-          </Button>
+            <MenuItem onClick={() => pedirExport('excel')}>
+              <FileSpreadsheet size={14} aria-hidden="true" /> Sólo el cuadro (.xlsx)
+            </MenuItem>
+            <MenuItem onClick={() => pedirExport('zip')}>
+              <FileArchive size={14} aria-hidden="true" /> Cuadro con comprobantes (.zip)
+            </MenuItem>
+          </Menu>
         </div>
       </header>
 
@@ -585,8 +611,8 @@ export default function ProyectoDetail() {
         <p className="text-center text-[12px] text-muted-foreground">No pudimos traer la cotización del BCU: los montos en UI no se muestran.</p>
       )}
 
-      <Dialog open={confirmarExport} onClose={() => setConfirmarExport(false)}>
-        <DialogContent onClose={() => setConfirmarExport(false)}>
+      <Dialog open={Boolean(confirmarExport)} onClose={() => setConfirmarExport(null)}>
+        <DialogContent onClose={() => setConfirmarExport(null)}>
           <DialogHeader>
             <DialogTitle>Falta la fecha de balance</DialogTitle>
             <DialogDescription>
@@ -594,8 +620,8 @@ export default function ProyectoDetail() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setConfirmarExport(false)}>Cancelar</Button>
-            <Button size="sm" onClick={exportar}><Download size={14} aria-hidden="true" /> Exportar igual</Button>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmarExport(null)}>Cancelar</Button>
+            <Button size="sm" onClick={() => exportar(confirmarExport)}><Download size={14} aria-hidden="true" /> Exportar igual</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -204,8 +204,8 @@ como middleware **de ruta**. Importa que sea por ruta y no con `router.use`:
 `/empresas/:empresaId/proyectos/...`, un guard montado así se dispara también
 sobre las rutas de los otros módulos y termina pidiendo el permiso equivocado.
 
-Las rutas de sólo lectura no llevan guard, incluido el POST de exportar a Excel,
-que es un POST pero no modifica nada.
+Las rutas de sólo lectura no llevan guard, incluidos los POST de exportar a Excel
+y a zip con comprobantes, que son POST pero no modifican nada.
 
 El frontend usa `/api/me` para ocultar lo que el usuario no puede hacer, pero eso
 es cosmético: la decisión real la toma siempre el backend.

@@ -145,6 +145,10 @@ export const facturas = {
   },
   exportExcel: (empresaId, proyectoId, periodo) =>
     request(`/empresas/${empresaId}/proyectos/${proyectoId}/${periodo}/excel`, { method: 'POST', body: new FormData() }),
+  // Cuadro + carpeta Comprobantes en un zip. Devuelve { url, nombre, faltantes }:
+  // el zip se baja directo de S3 con la URL firmada.
+  exportZip: (empresaId, proyectoId, periodo) =>
+    request(`/empresas/${empresaId}/proyectos/${proyectoId}/${periodo}/zip`, { method: 'POST', body: new FormData() }),
   reprocesar: (empresaId, proyectoId, periodo, archivos) =>
     request(`/empresas/${empresaId}/proyectos/${proyectoId}/${periodo}/reprocesar`, {
       method: 'POST',
