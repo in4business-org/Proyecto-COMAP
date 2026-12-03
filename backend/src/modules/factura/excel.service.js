@@ -311,9 +311,34 @@ class ExcelService {
       this._llenarCronogramaInversiones(wsCronograma, facturas, opciones);
     }
 
+    this._limpiarResultadosInvalidos(workbook);
     workbook.calcProperties = { fullCalcOnLoad: true };
     await workbook.xlsx.writeFile(rutaSalida);
     return rutaSalida;
+  }
+
+  /**
+   * Saca el resultado guardado de las fórmulas que ExcelJS no supo leer.
+   * Caso real: CRONOGRAMA!C9 y D9 arman un texto ("Desde ... Hasta ...") pero
+   * la celda tiene formato de fecha, así que ExcelJS lee el resultado como
+   * una fecha inválida y lo escribe como <v>NaN</v>. Excel lo toma como
+   * archivo dañado y avisa que "reparó" sheet2.xml al abrirlo. Sin resultado
+   * guardado no pasa nada: con fullCalcOnLoad, Excel recalcula al abrir.
+   */
+  _limpiarResultadosInvalidos(workbook) {
+    workbook.eachSheet((ws) => {
+      ws.eachRow({ includeEmpty: false }, (row) => {
+        row.eachCell((cell) => {
+          const v = cell.value;
+          if (!v || typeof v !== 'object' || !('result' in v)) return;
+          const r = v.result;
+          const invalido = (r instanceof Date && isNaN(r)) || (typeof r === 'number' && !Number.isFinite(r));
+          if (!invalido) return;
+          const { result, ...formula } = v;
+          cell.value = formula;
+        });
+      });
+    });
   }
 }
 

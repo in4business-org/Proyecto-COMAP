@@ -38,6 +38,17 @@ function chequear(desc, fn) {
     assert.strictEqual(cron.getCell(13, 4).value, 100));
   chequear('cronograma: presupuesto del año siguiente en columna E (50*40/5)', () =>
     assert.strictEqual(cron.getCell(14, 5).value, 400));
+
+  // Excel avisaba "reparamos sheet2.xml" porque C9/D9 salían con <v>NaN</v>
+  const JSZip = require('jszip');
+  const zip = await JSZip.loadAsync(fs.readFileSync(ruta));
+  const hojas = Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n));
+  const conNaN = [];
+  for (const h of hojas) if (/<v>(NaN|Infinity|-Infinity)<\/v>/.test(await zip.file(h).async('string'))) conNaN.push(h);
+  chequear('ninguna hoja tiene valores NaN (Excel no tiene que "reparar" el archivo)', () =>
+    assert.deepStrictEqual(conNaN, []));
+  chequear('cronograma: C9 conserva su fórmula', () =>
+    assert.match(cron.getCell('C9').value.formula, /^CONCATENATE\("Desde "/));
   fs.unlinkSync(ruta);
 
   // Sin anio_presentacion se deduce de la fecha, sin correrse de año por UTC
