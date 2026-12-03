@@ -3,6 +3,7 @@ const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const JSZip = require('jszip');
 const facturaService = require('./factura.service');
 const excelService = require('./excel.service');
 const proyectoService = require('../proyecto/proyecto.service');

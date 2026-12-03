@@ -14,6 +14,13 @@ let USUARIO_ACTUAL = null;
 const EMPRESAS = [{ id: 'e1', nombre: 'Uno', rut: '210000000019' }, { id: 'e2', nombre: 'Dos', rut: '2' }];
 // sub-user ve e1 (solo lectura) y nada de e2
 let FILAS = [{ usuarioSub: 'sub-user', empresaId: 'e1', escritura: [] }];
+// Dos comprobantes del mismo PDF (con tilde, para probar el nombre en el zip) y uno sin archivo
+const FACTURAS_ZIP = [
+  { id: 'f1', archivo: 'Fáctura 1.pdf', numero_factura: 'A-100', categoria: 'Materiales', fecha: '01/02/2026', monto: 100, moneda: 'UYU' },
+  { id: 'f2', archivo: 'Fáctura 1.pdf', numero_factura: 'A-101', categoria: 'Honorarios', fecha: '01/02/2026', monto: 50, moneda: 'USD' },
+  { id: 'f3', archivo: null, numero_factura: 'B-1', categoria: 'Materiales', fecha: '01/02/2026', monto: 10, moneda: 'UYU' },
+];
+let ZIP_SUBIDO = null;
 
 const prismaStub = {
   usuarioEmpresa: {
@@ -51,8 +58,16 @@ const prismaStub = {
       const duenio = { p1: 'e1', p2: 'e2' };
       return duenio[where.id] === where.empresaId ? { id: where.id } : null;
     },
+    findUnique: async ({ where }) => (where.id === 'p1'
+      ? { id: 'p1', empresaId: 'e1', fecha_creacion: '2026-01-01', expediente: 'EXP-1', cotizacion_ui: 6, cotizacion_usd: 40 }
+      : null),
   },
-  factura: { count: async () => 0, findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
+  factura: {
+    count: async () => 0,
+    // El período 'zipcheck' tiene comprobantes guardados para probar el export en zip
+    findMany: async (args) => (args?.where?.periodo === 'zipcheck' ? FACTURAS_ZIP : []),
+    deleteMany: async () => ({ count: 0 }),
+  },
   checklistItem: { findMany: async () => [], upsert: async () => ({}), count: async () => 0, deleteMany: async () => ({ count: 0 }) },
   $transaction: async (ops) => ops,
 };
@@ -81,7 +96,10 @@ authStub.requirePanel = requirePanelFake;
 const s3Stub = {
   listFiles: async () => [{ name: 'factura.pdf' }],
   downloadFile: async () => Buffer.from('x'),
-  uploadFile: async () => ({ key: 'k' }),
+  uploadFile: async (key, buffer, mimetype) => {
+    if (mimetype === 'application/zip') ZIP_SUBIDO = { key, buffer };
+    return { key: 'k' };
+  },
   deleteFile: async () => ({ key: 'k' }),
   getSignedUrl: async () => 'https://example.invalid/x',
 };
@@ -202,6 +220,25 @@ function chequear(desc, ok, detalle) {
   chequear('POST .../excel no requiere escritura', r.status !== 403, `status ${r.status}`);
   r = await pedir('POST', '/api/empresas/e1/proyectos/p1/2024/zip', USER);
   chequear('POST .../zip (cuadro con comprobantes) no requiere escritura', r.status !== 403, `status ${r.status}`);
+
+  // ── El zip se arma de verdad: Excel con links + carpeta Comprobantes ──
+  r = await pedir('POST', '/api/empresas/e1/proyectos/p1/zipcheck/zip', USER);
+  chequear('POST .../zip devuelve la URL y el nombre <proyecto>_<periodo>.zip',
+    r.status === 200 && r.body.url && r.body.nombre === 'EXP-1_zipcheck.zip' && r.body.faltantes.length === 0,
+    JSON.stringify(r));
+  if (ZIP_SUBIDO) {
+    const JSZip = require('jszip');
+    const zip = await JSZip.loadAsync(ZIP_SUBIDO.buffer);
+    const nombres = Object.keys(zip.files);
+    chequear('el zip trae el PDF una sola vez, sin tilde, en Comprobantes/',
+      nombres.filter((n) => n.startsWith('Comprobantes/') && !n.endsWith('/')).join() === 'Comprobantes/Factura 1.pdf', nombres.join());
+    const xlsx = await JSZip.loadAsync(await zip.file('Cuadro de inversiones.xlsx').async('nodebuffer'));
+    const rels = await xlsx.file('xl/worksheets/_rels/sheet1.xml.rels').async('string');
+    const links = rels.match(/Target="Comprobantes\/Factura%201\.pdf" TargetMode="External"/g) || [];
+    chequear('el Excel linkea las dos facturas del PDF con ruta relativa', links.length === 2, rels);
+  } else {
+    chequear('el zip se subió a S3', false, 'no se llamó a uploadFile con el zip');
+  }
 
   // ── Alta de empresas: solo admin ──────────────────────
   r = await pedir('POST', '/api/empresas', USER);
